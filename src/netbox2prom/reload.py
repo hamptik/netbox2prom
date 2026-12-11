@@ -34,6 +34,11 @@ def reload_services(config, enabled: set[str], syslog_changed: bool) -> None:
         if addr:
             targets.setdefault(addr, []).append("prometheus")
 
+    if "mac_inventory" in enabled:
+        addr = config.mac_inventory.get("reload_address", "")
+        if addr:
+            targets.setdefault(addr, []).append("mac_inventory")
+
     if "probe_icmp" in enabled:
         addr = config.probe_icmp.get("reload_address", "")
         if addr:

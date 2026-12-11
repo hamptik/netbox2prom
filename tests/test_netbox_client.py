@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 import responses
 
 from netbox2prom.config import Config
+from netbox2prom.models import Device
 from netbox2prom.netbox_client import NetBoxClient, NetBoxError
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -139,6 +141,43 @@ def test_get_devices_no_tag_omits_tag_param():
     sent = [c.request.url for c in responses.calls]
     assert all("tag=" not in u for u in sent), sent
     assert all("limit=50" in u for u in sent), sent
+
+
+@responses.activate
+def test_get_interface_macs_paginates_and_joins_selected_devices_and_vms():
+    physical_url = "https://netbox.example.net/api/dcim/interfaces/"
+    vm_url = "https://netbox.example.net/api/virtualization/interfaces/"
+    responses.add(
+        responses.GET, physical_url,
+        json=_page([
+            {"device": {"id": 11}, "mac_addresses": [
+                {"mac_address": "02:00:00:00:00:01"}, {"mac_address": "02:00:00:00:00:02"},
+            ]},
+        ], next_url=f"{physical_url}?limit=50&device_id=11&offset=1", count=2),
+    )
+    responses.add(
+        responses.GET, physical_url,
+        json=_page([
+            {"device": {"id": 11}, "mac_address": "02:00:00:00:00:03"},
+            {"device": {"id": 21}, "mac_address": "02:00:00:00:00:04"},
+        ]),
+    )
+    responses.add(
+        responses.GET, vm_url,
+        json=_page([{"virtual_machine": {"id": 11}, "mac_address": "02:00:00:00:00:05"}]),
+    )
+
+    client = NetBoxClient(_make_config())
+    assert client.get_interface_macs([Device(id=11), Device(id=11), Device(id=11, virtual=True)]) == {
+        (False, 11): {"02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03"},
+        (True, 11): {"02:00:00:00:00:05"},
+    }
+    queries = [parse_qs(urlparse(call.request.url).query) for call in responses.calls]
+    assert queries == [
+        {"limit": ["50"], "device_id": ["11"]},
+        {"limit": ["50"], "device_id": ["11"], "offset": ["1"]},
+        {"limit": ["50"], "virtual_machine_id": ["11"]},
+    ]
 
 
 # ---------------------------------------------------------------------------
