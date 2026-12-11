@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 import logging
 import sys
 import time
@@ -9,6 +10,7 @@ from .log import setup_logging
 from .models import enrich_ip_address
 from .netbox_client import NetBoxClient
 from .reload import reload_services
+from .generators.mac_inventory import MacInventory
 from .generators.probe_icmp import generate_probe_icmp_targets
 from .generators.probe_http import generate_probe_http_targets
 from .generators.probe_tcp import generate_probe_tcp_targets
@@ -18,14 +20,33 @@ from .generators.syslog import generate_syslog_config
 logger = logging.getLogger(__name__)
 
 
-def run_once(config) -> None:
+def run_once(config, inventory: MacInventory | None = None) -> None:
     enabled = config.enabled_generators
     client = NetBoxClient(config)
 
-    need_devices = bool(enabled & {"prometheus", "probe_icmp", "syslog"})
+    if "mac_inventory" in enabled and inventory is None:
+        inventory = MacInventory(config.mac_inventory)
+
+    need_devices = bool(enabled & {"prometheus", "probe_icmp", "syslog", "mac_inventory"})
     need_services = bool(enabled & {"probe_http", "probe_tcp"})
 
-    devices = client.get_devices() if need_devices else []
+    try:
+        devices = client.get_devices() if need_devices else []
+    except Exception:
+        if inventory is not None:
+            inventory.mark_failed()
+        raise
+
+    if inventory is not None:
+        try:
+            inventory.refresh(devices, client)
+        except Exception:
+            inventory.mark_failed()
+            if config.run_once:
+                raise
+            logger.exception("Could not refresh the MAC inventory")
+            enabled = enabled - {"mac_inventory"}
+
     services = []
     if need_services:
         website_field = config.probe_http.get("website_field", "website")
@@ -77,25 +98,30 @@ def main() -> None:
         logger.error(
             "No generators enabled. Set at least one of: "
             "ENABLE_PROMETHEUS=true, ENABLE_PROBE_ICMP=true, "
-            "ENABLE_PROBE_HTTP=true, ENABLE_SYSLOG=true"
+            "ENABLE_PROBE_HTTP=true, ENABLE_PROBE_TCP=true, "
+            "ENABLE_SYSLOG=true, ENABLE_MAC_INVENTORY=true"
         )
         sys.exit(1)
 
     logger.info("Enabled generators: %s", ", ".join(sorted(enabled)))
 
+    inventory = MacInventory(config.mac_inventory) if "mac_inventory" in enabled else None
     if config.run_once:
         logger.info("Running in single-run mode")
-        run_once(config)
+        if inventory is not None and inventory.metrics_file is None:
+            raise ValueError("mac_inventory.metrics_file is required with RUN_ONCE=true")
+        run_once(config, inventory)
         return
 
     interval = config.poll_interval
     logger.info("Starting poll loop (interval=%ds)", interval)
-    while True:
-        try:
-            run_once(config)
-        except Exception:
-            logger.error("Error during generation", exc_info=True)
-        time.sleep(interval)
+    with inventory.serve() if inventory is not None else nullcontext():
+        while True:
+            try:
+                run_once(config, inventory)
+            except Exception:
+                logger.error("Error during generation", exc_info=True)
+            time.sleep(interval)
 
 
 if __name__ == "__main__":

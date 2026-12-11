@@ -52,13 +52,14 @@ python -m netbox2prom
 | `ENABLE_PROBE_ICMP` | Enable probe_icmp generator (ICMP blackbox) | `true` |
 | `ENABLE_PROBE_HTTP` | Enable probe_http generator (HTTP blackbox) | `true` |
 | `ENABLE_PROBE_TCP` | Enable probe_tcp generator (TCP port blackbox) | `true` |
+| `ENABLE_MAC_INVENTORY` | Enable MAC inventory metrics and optional scrape filters | `false` |
 | `ENABLE_SYSLOG` | Enable syslog-ng generator | `false` |
 | `NETBOX_PAGE_SIZE` | Override NetBox API page size (overrides YAML `netbox.page_size`) | `1000` |
 | `POLL_INTERVAL` | Poll interval in seconds | `300` |
 | `RUN_ONCE` | Run once and exit | `false` |
 | `LOG_LEVEL` | Log level (`DEBUG`/`INFO`/`WARNING`/`ERROR`) | `INFO` |
 
-> If none of the `ENABLE_*` variables are set, all generators are enabled. At least one must be enabled — the container will refuse to start otherwise. `ENABLE_ALLOY` is accepted as a backwards-compatible alias for `ENABLE_PROBE_ICMP`.
+> If none of the `ENABLE_*` variables are set, the default generators run. MAC inventory is opt-in. At least one generator must be enabled. `ENABLE_ALLOY` is an alias for `ENABLE_PROBE_ICMP`.
 
 ## Documentation
 
@@ -71,6 +72,14 @@ Detailed guides live in the [`docs/`](docs/) folder:
 | [Receiver Setup](docs/receivers-setup.md) | Prometheus (`scrape_config_files`, snmp_exporter, reload), Alloy (`discovery.file`, blackbox exporter, relabel for ICMP + HTTP), and syslog-ng (rewrite blocks, template syntax) |
 
 Configuration is stored in a YAML file — see [`config.example.yml`](config.example.yml) for a full annotated example. The NetBox token is passed exclusively via the `NETBOX_TOKEN` environment variable.
+
+### MAC inventory
+
+Set `ENABLE_MAC_INVENTORY=true` to select devices from the shared, tag-filtered NetBox device list using the existing group conditions. MACs from those devices' interfaces are normalized and deduplicated per group. NetBox 4.2 and later can supply multiple addresses per interface. Earlier versions supply the interface's single `mac_address`.
+
+The internal `/metrics` endpoint serves `netbox2prom_expected_mac{inventory_group,inventory_revision,mac}`, `netbox2prom_mac_inventory_success`, and the last successful refresh timestamp with the inventory revision. It listens on `127.0.0.1:9808` by default. For `RUN_ONCE=true`, set `metrics_file` to export the samples to a file.
+
+When a group supplies `scrape_config`, its job is written to `scrape_file` for inclusion through Prometheus `scrape_config_files`. The job normalizes the source `mac_label` into `mac` and keeps MAC samples that match the group. Samples without a MAC remain available for scrape and collector health. In presence queries, match inventory and observed samples by group, revision and MAC. Gate notifications on inventory freshness and successful observation. A failed refresh retains the last valid targets and reports failure on the metrics endpoint.
 
 ## Building the Docker image
 

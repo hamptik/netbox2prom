@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Iterable
 
 import pynetbox
 import requests
@@ -76,9 +76,10 @@ class NetBoxClient:
             kwargs["tag"] = self._tag
         return kwargs
 
-    def _list(self, endpoint: Any) -> list[dict[str, Any]]:
+    def _list(self, endpoint: Any, filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        kwargs = self._filter_kwargs() if filters is None else {"limit": self._page_size, **filters}
         try:
-            return [dict(record) for record in endpoint.filter(**self._filter_kwargs())]
+            return [dict(record) for record in endpoint.filter(**kwargs)]
         except RequestError as exc:
             raise NetBoxError(f"Failed to fetch from NetBox: {exc}") from exc
 
@@ -91,6 +92,35 @@ class NetBoxClient:
             len(raw_virtual),
         )
         return [Device.from_netbox(d) for d in raw_physical + raw_virtual]
+
+    def get_interface_macs(self, devices: Iterable[Device]) -> dict[tuple[bool, int], set[str]]:
+        """Return MACs for interfaces belonging to the selected device and VM IDs."""
+        selected: dict[bool, set[int]] = {False: set(), True: set()}
+        for device in devices:
+            if device.id is not None:
+                selected[device.virtual].add(device.id)
+
+        result: dict[tuple[bool, int], set[str]] = {}
+        for virtual, ids in selected.items():
+            if not ids:
+                continue
+            parent = "virtual_machine" if virtual else "device"
+            endpoint = self._api.virtualization.interfaces if virtual else self._api.dcim.interfaces
+            ordered_ids = sorted(ids)
+            for start in range(0, len(ordered_ids), 100):
+                batch = set(ordered_ids[start:start + 100])
+                for interface in self._list(endpoint, {f"{parent}_id": sorted(batch)}):
+                    parent_id = (interface.get(parent) or {}).get("id")
+                    if parent_id not in batch:
+                        continue
+                    macs = result.setdefault((virtual, parent_id), set())
+                    macs.update(
+                        entry["mac_address"] for entry in interface.get("mac_addresses") or []
+                        if entry.get("mac_address")
+                    )
+                    if interface.get("mac_address"):
+                        macs.add(interface["mac_address"])
+        return result
 
     def get_services(self, website_field: str = "website") -> list[Service]:
         raw_services = self._list(self._api.ipam.services)

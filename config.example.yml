@@ -722,6 +722,27 @@ probe_tcp:
         device: service
 
 # ---------------------------------------------------------------------------
+# MAC inventory, enabled with ENABLE_MAC_INVENTORY=true
+# ---------------------------------------------------------------------------
+# mac_inventory:
+#   listen_host: 127.0.0.1
+#   listen_port: 9808
+#   # Required for RUN_ONCE=true:
+#   # metrics_file: /var/lib/netbox2prom/mac-inventory.prom
+#   # Optional Prometheus scrape fragment and reload address:
+#   scrape_file: /var/lib/netbox2prom/scrape/mac-inventory.yml
+#   reload_address: http://prometheus.example.net:9090
+#   groups:
+#     endpoints:
+#       conditions:
+#         role: example-endpoint
+#       mac_label: mac_address
+#       scrape_config:
+#         job_name: example_presence
+#         static_configs:
+#           - targets: ["exporter.example.net:9436"]
+
+# ---------------------------------------------------------------------------
 # Syslog-ng rewrite-rules generator
 # ---------------------------------------------------------------------------
 syslog:

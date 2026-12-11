@@ -66,6 +66,10 @@ class Config:
         return self._data.get("probe_tcp", {})
 
     @property
+    def mac_inventory(self) -> dict[str, Any]:
+        return self._data.get("mac_inventory", {})
+
+    @property
     def syslog(self) -> dict[str, Any]:
         return self._data.get("syslog", {})
 
@@ -89,6 +93,7 @@ class Config:
             "ENABLE_ALLOY": "probe_icmp",
             "ENABLE_PROBE_HTTP": "probe_http",
             "ENABLE_PROBE_TCP": "probe_tcp",
+            "ENABLE_MAC_INVENTORY": "mac_inventory",
             "ENABLE_SYSLOG": "syslog",
         }
         enabled: set[str] = set()
