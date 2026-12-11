@@ -27,25 +27,30 @@ def run_once(config, inventory: MacInventory | None = None) -> None:
     if "mac_inventory" in enabled and inventory is None:
         inventory = MacInventory(config.mac_inventory)
 
-    need_devices = bool(enabled & {"prometheus", "probe_icmp", "syslog", "mac_inventory"})
+    need_devices = bool(enabled & {"prometheus", "probe_icmp", "syslog"})
     need_services = bool(enabled & {"probe_http", "probe_tcp"})
 
+    inventory_error = None
     try:
-        devices = client.get_devices() if need_devices else []
-    except Exception:
+        devices = client.get_devices() if need_devices or inventory is not None else []
+    except Exception as exc:
         if inventory is not None:
             inventory.mark_failed()
-        raise
+        if need_devices or not need_services:
+            raise
+        inventory_error = exc
+        devices = []
 
-    if inventory is not None:
+    if inventory is not None and inventory_error is None:
         try:
             inventory.refresh(devices, client)
-        except Exception:
+        except Exception as exc:
             inventory.mark_failed()
-            if config.run_once:
-                raise
-            logger.exception("Could not refresh the MAC inventory")
-            enabled = enabled - {"mac_inventory"}
+            inventory_error = exc
+
+    if inventory_error is not None:
+        logger.error("Could not refresh the MAC inventory", exc_info=inventory_error)
+        enabled = enabled - {"mac_inventory"}
 
     services = []
     if need_services:
@@ -87,6 +92,8 @@ def run_once(config, inventory: MacInventory | None = None) -> None:
 
     logger.info("=== Reloading services ===")
     reload_services(config, enabled, syslog_changed)
+    if config.run_once and inventory_error is not None:
+        raise inventory_error
 
 
 def main() -> None:

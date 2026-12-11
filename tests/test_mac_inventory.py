@@ -120,3 +120,58 @@ def test_failed_refresh_preserves_the_snapshot_and_marks_endpoint_unhealthy(monk
         assert response.headers["Content-Type"].startswith("text/plain; version=0.0.4")
         assert 'mac="02:00:00:00:00:11"' in response.text
         assert "netbox2prom_mac_inventory_success 0" in response.text
+
+
+def test_one_shot_mac_failure_runs_the_other_generators_before_reporting_failure(monkeypatch, tmp_path):
+    client = Mock()
+    client.get_devices.return_value = [Device(
+        id=11, name="example-node", main_ip="192.0.2.11", role="example-endpoint", vendor="example",
+    )]
+    client.get_interface_macs.side_effect = NetBoxError("synthetic API failure")
+    reload = Mock()
+    monkeypatch.setattr(app, "NetBoxClient", Mock(return_value=client))
+    monkeypatch.setattr(app, "reload_services", reload)
+    monkeypatch.setenv("ENABLE_MAC_INVENTORY", "true")
+    monkeypatch.setenv("ENABLE_PROMETHEUS", "true")
+    for generator in ("PROBE_ICMP", "ALLOY", "PROBE_HTTP", "PROBE_TCP", "SYSLOG"):
+        monkeypatch.setenv(f"ENABLE_{generator}", "false")
+    monkeypatch.setenv("RUN_ONCE", "true")
+    config = Config({
+        "mac_inventory": _settings(tmp_path),
+        "prometheus": {
+            "scrape_dir": str(tmp_path),
+            "groups": {"example-snmp": {"ip_field": "main_ip"}},
+        },
+    })
+
+    with pytest.raises(NetBoxError, match="synthetic API failure"):
+        app.run_once(config)
+
+    jobs = yaml.safe_load((tmp_path / "example-snmp.yml").read_text())["scrape_configs"]
+    assert jobs[0]["static_configs"][0]["targets"] == ["192.0.2.11"]
+    assert not (tmp_path / "scrapes.yml").exists()
+    reload.assert_called_once_with(config, {"prometheus"}, False)
+
+
+def test_mac_device_lookup_failure_does_not_skip_service_probes(monkeypatch, tmp_path):
+    client = Mock()
+    client.get_devices.side_effect = NetBoxError("synthetic API failure")
+    client.get_services.return_value = []
+    generate_http = Mock()
+    generate_tcp = Mock()
+    monkeypatch.setattr(app, "NetBoxClient", Mock(return_value=client))
+    monkeypatch.setattr(app, "generate_probe_http_targets", generate_http)
+    monkeypatch.setattr(app, "generate_probe_tcp_targets", generate_tcp)
+    monkeypatch.setattr(app, "reload_services", Mock())
+    for generator in ("MAC_INVENTORY", "PROBE_HTTP", "PROBE_TCP"):
+        monkeypatch.setenv(f"ENABLE_{generator}", "true")
+    for generator in ("PROMETHEUS", "PROBE_ICMP", "ALLOY", "SYSLOG"):
+        monkeypatch.setenv(f"ENABLE_{generator}", "false")
+    monkeypatch.setenv("RUN_ONCE", "false")
+
+    app.run_once(Config({"mac_inventory": _settings(tmp_path)}))
+
+    client.get_services.assert_called_once_with(website_field="website")
+    client.get_interface_macs.assert_not_called()
+    generate_http.assert_called_once_with([], {})
+    generate_tcp.assert_called_once_with([], {})
