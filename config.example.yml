@@ -487,7 +487,24 @@ probe_icmp:
     name: "{name}"
 
   groups:
-    # ---- Management devices (exclusive: skip remaining rules) ----
+    # ---- Management devices with Alloy (before the management fallback) ----
+    management_alloy_icmp:
+      exclusive: true
+      conditions:
+        <<: &alloy_icmp_conditions
+          vendor: not_in
+          vendor_exclude: [synology]
+          main_ip: not_null
+          os_type: not_null
+          role: not_in
+          role_exclude: [switch, ups, router]
+        tags_contains: [management]
+      target_field: main_ip
+      labels:
+        device: management
+        alloy: "true"
+
+    # ---- Remaining management devices (exclusive: skip remaining rules) ----
     management_icmp:
       exclusive: true
       conditions:
@@ -499,13 +516,7 @@ probe_icmp:
 
     # ---- Linux / Windows servers with Alloy agent ----
     linux_windows_icmp:
-      conditions:
-        vendor: not_in
-        vendor_exclude: [synology]
-        main_ip: not_null
-        os_type: not_null
-        role: not_in
-        role_exclude: [switch, ups, router]
+      conditions: *alloy_icmp_conditions
       target_field: main_ip
       labels:
         os: "{os_type}"
