@@ -44,7 +44,7 @@ def test_mac_inventory_is_opt_in(monkeypatch):
 def test_mac_inventory_uses_the_shared_device_list_and_updates_filters(monkeypatch, tmp_path):
     config = _settings(tmp_path)
     inventory = MacInventory(config)
-    selected = Device(id=11, role="example-endpoint", vendor="example")
+    selected = Device(id=11, name="example-node", role="example-endpoint", vendor="example")
     other = Device(id=12, role="example-endpoint", vendor="different")
     devices = [selected, other]
     client = Mock()
@@ -68,6 +68,7 @@ def test_mac_inventory_uses_the_shared_device_list_and_updates_filters(monkeypat
     revision, = set(re.findall(r'inventory_revision="([a-f0-9]+)"', payload))
     assert payload.count("netbox2prom_expected_mac{") == 1
     assert 'mac="02:AA:00:00:00:01"' in payload
+    assert 'device_name="example-node"' in payload
     assert "netbox2prom_mac_inventory_success 1" in payload
     job, = yaml.safe_load((tmp_path / "scrapes.yml").read_text())["scrape_configs"]
     assert job["relabel_configs"][-1] == {"target_label": "inventory_revision", "replacement": revision}
@@ -84,6 +85,35 @@ def test_mac_inventory_uses_the_shared_device_list_and_updates_filters(monkeypat
     assert "netbox2prom_expected_mac" not in payload and revision not in payload
     job, = yaml.safe_load((tmp_path / "scrapes.yml").read_text())["scrape_configs"]
     assert job["metric_relabel_configs"][-1]["regex"] == ""
+
+
+def test_mac_inventory_names_are_escaped_and_do_not_change_scrape_revision(tmp_path):
+    config = _settings(tmp_path)
+    inventory = MacInventory(config)
+    named = Device(id=11, name='Example "été" \\ wing\nnorth', role="example-endpoint", vendor="example")
+    unnamed = Device(id=12, role="example-endpoint", vendor="example")
+    shared = Device(id=11, virtual=True, name="another-node", role="example-endpoint", vendor="example")
+    client = Mock()
+    client.get_interface_macs.return_value = {
+        (False, 11): {"02:00:00:00:00:01", "02:00:00:00:00:03"},
+        (False, 12): {"02:00:00:00:00:02"},
+        (True, 11): {"02:00:00:00:00:03"},
+    }
+
+    inventory.refresh([named, unnamed, shared], client)
+    metrics_path = tmp_path / "targets.prom"
+    scrape_path = tmp_path / "scrapes.yml"
+    original_scrape = scrape_path.read_bytes()
+    rows = [line for line in metrics_path.read_text().splitlines() if line.startswith("netbox2prom_expected_mac{")]
+    assert len(rows) == 3
+    assert rows[0].endswith(r'mac="02:00:00:00:00:01",device_name="Example \"été\" \\ wing\nnorth"} 1')
+    assert rows[1].endswith('mac="02:00:00:00:00:02"} 1')
+    assert rows[2].endswith('mac="02:00:00:00:00:03"} 1')
+
+    named.name = "renamed-node"
+    inventory.refresh([named, unnamed, shared], client)
+    assert ',device_name="renamed-node"' in metrics_path.read_text()
+    assert scrape_path.read_bytes() == original_scrape
 
 
 @pytest.mark.parametrize("failure", ["devices", "interfaces"])

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import fields
 from hashlib import sha256
@@ -22,6 +23,7 @@ _GROUP = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 _MAC = re.compile(r"[0-9A-F]{2}([:-])(?:[0-9A-F]{2}\1){4}[0-9A-F]{2}")
 _LABEL = re.compile(r"[a-zA-Z][a-zA-Z0-9_]*")
 _DEVICE_FIELDS = {item.name for item in fields(Device)} | {"tags_contains"}
+_LABEL_ESCAPES = str.maketrans({"\\": r"\\", '"': r'\"', "\n": r"\n"})
 
 
 def _normalize_mac(value: str) -> str:
@@ -87,15 +89,17 @@ class MacInventory:
             for group, cfg in sorted(self.groups.items())
         }
         source = client.get_interface_macs(dev for group_devices in selected.values() for dev in group_devices)
-        targets = {
-            group: sorted({
-                mac
-                for dev in group_devices
-                for value in source.get((dev.virtual, dev.id), ())
-                if (mac := _normalize_mac(value)) != "00:00:00:00:00:00" and not int(mac[:2], 16) & 1
-            })
-            for group, group_devices in selected.items()
-        }
+        names_by_group = {group: defaultdict(set) for group in selected}
+        for group, group_devices in selected.items():
+            for dev in group_devices:
+                for value in source.get((dev.virtual, dev.id), ()):
+                    mac = _normalize_mac(value)
+                    if mac == "00:00:00:00:00:00" or int(mac[:2], 16) & 1:
+                        continue
+                    names = names_by_group[group][mac]
+                    if dev.name:
+                        names.add(dev.name)
+        targets = {group: sorted(names_by_mac) for group, names_by_mac in names_by_group.items()}
         revision_data = [
             (group, macs, self.groups[group].get("mac_label"), self.groups[group].get("scrape_config"))
             for group, macs in targets.items()
@@ -105,11 +109,14 @@ class MacInventory:
         lines = [
             f'netbox2prom_mac_inventory_last_success_timestamp_seconds{{inventory_revision="{revision}"}} {timestamp}\n',
         ]
-        lines.extend(
-            f'netbox2prom_expected_mac{{inventory_group="{group}",inventory_revision="{revision}",mac="{mac}"}} 1\n'
-            for group, macs in targets.items()
-            for mac in macs
-        )
+        for group, macs in targets.items():
+            for mac in macs:
+                labels = f'inventory_group="{group}",inventory_revision="{revision}",mac="{mac}"'
+                names = names_by_group[group][mac]
+                if len(names) == 1:
+                    name, = names
+                    labels += f',device_name="{name.translate(_LABEL_ESCAPES)}"'
+                lines.append(f"netbox2prom_expected_mac{{{labels}}} 1\n")
         snapshot = self._with_health("".join(lines), True)
         if self.scrape_file:
             jobs = self._scrape_configs(targets, revision)
